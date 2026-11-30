@@ -96,7 +96,7 @@ All experimental, dynamics-identification, policy-optimization, and network hype
 | Parameter | Symbol | Value |
 | :--- | :---: | :--- |
 | Reference vehicle mass | $m$ | `1.10 kg` |
-| Virtual protection sphere / physical rotor-tip radius | $r_{\mathrm{prot}}$ / $r_{\mathrm{tip}}$ | `0.42 m` / `~0.385 m` |
+| Rigid-body contact monitoring | — | `5 × 1 kHz` Gazebo link contact sensors (airframe + 4 rotors) |
 | 3-D LiDAR update rate / organized spherical grid | — | `10 Hz` / `16 × 100` (`1,600` rays, `40 m` max range) |
 | Policy / inner-loop control / ODE integration periods | $\Delta t_\pi$ / $\Delta t_u$ / $\Delta t$ | `0.10 s` / `20 ms` / `4 ms` |
 | Causal proprioceptive window length | $L$ | `16` frames (`25` raw / `30` R9-expanded channels) |

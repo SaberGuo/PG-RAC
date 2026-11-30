@@ -7,8 +7,7 @@
 platform_and_regimes:
   vehicle_mass_kg: 1.10
   inertia_body_kgm2: [0.01662, 0.0, -0.002903, 0.0, 0.018266, 0.0, -0.002903, 0.0, 0.022465]
-  protection_radius_m: 0.42
-  calibrated_rotor_tip_radius_m: 0.385
+  rigid_body_contact_sensors: 5           # 1 kHz Gazebo contact monitors (airframe + 4 rotors)
   lidar_rate_hz: 10.0
   organized_lidar_grid: [16, 100]         # 1,600 rays (elevation x azimuth)
   lidar_max_range_m: 40.0
