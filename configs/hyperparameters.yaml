@@ -1,0 +1,90 @@
+# ==============================================================================
+# PG-RAC Complete Hyperparameter Specification
+# Paper: "How Much Physical Information Do We Need? Theory and Residual-Amortized
+#         Control for Resilient Quadrotor Navigation" (IEEE T-RO)
+# ==============================================================================
+
+platform_and_regimes:
+  vehicle_mass_kg: 1.10
+  inertia_body_kgm2: [0.01662, 0.0, -0.002903, 0.0, 0.018266, 0.0, -0.002903, 0.0, 0.022465]
+  protection_radius_m: 0.42
+  calibrated_rotor_tip_radius_m: 0.385
+  lidar_rate_hz: 10.0
+  organized_lidar_grid: [16, 100]         # 1,600 rays (elevation x azimuth)
+  lidar_max_range_m: 40.0
+  policy_period_s: 0.10                   # \Delta t_\pi
+  control_period_s: 0.020                 # \Delta t_u (5-step chunk per policy query)
+  integration_step_s: 0.004               # \Delta t (Lie-midpoint dynamics step)
+  proprioceptive_window_frames: 16        # L = 16 causal frames x 25 channels
+  tachometer_detection_delay_s: 0.020
+  hover_rotor_speed_radps: 561.76
+  linear_rotor_drag_rate_inv_s: 0.1647    # \bar{\kappa} = 4 * \kappa_d * \Omega_{hov} / m
+  target_speed_mps:
+    N_and_W: 1.0
+    F_and_FW: 0.5
+  wind_accel_range_mps2: [0.45, 0.75]
+  single_rotor_failure_onset_s: 3.0       # Complete cutoff of motor 0 (\nu_0: 1 -> 0)
+
+dynamics_identification:
+  spectrum_levels: ["L0", "L1", "L2", "L3", "L4_no_mem", "L4"]
+  training_episodes: 48                   # 12 per regime across {N, W, F, FW}
+  held_out_validation_episodes: 16        # 4 per regime (64 steady + 32 fault-onset 0.4 s windows)
+  seeds_per_level: 3
+  l4_residual_hybrid_node:
+    history_latent_dim: 8
+    residual_mlp_hidden: 128
+    max_translational_residual_mps2: 2.5  # ||\Delta \dot{v}||_\infty
+    z_gate_gain: 2.5
+
+policy_optimization:
+  matched_updates_per_seed: 150
+  microbatch_size: 16
+  independent_seeds: [281801, 281802, 281803]
+  learning_rate_backbone_theta: [1.2e-4, 1.8e-5]   # Cosine schedule start -> end
+  learning_rate_memory_psi: [1.4e-2, 1.8e-3]       # Cosine schedule start -> end
+  weight_decay: 1.0e-5
+  grad_clip_norm: 1.0
+  rollout_horizon_s: [0.60, 0.80]
+  regime_sampling_weights:
+    N: 0.28
+    W: 0.26
+    F: 0.23
+    FW: 0.23
+  scene_curriculum_fractions:
+    free_space: 0.16
+    near_obstacle: 0.56
+    standard: 0.28
+  obstacle_topology_mix:
+    cylindrical_forest: 0.30
+    cubic_blocks: 0.38
+    narrow_3d_doorways: 0.32
+  min_initial_clearance_m: 0.30
+
+layer3_safety_and_prior_amortization:
+  dt_cbf_decay_gamma: 0.88
+  d_safe_m: 0.42
+  d_influence_m: 2.15
+  tau_influence_m: 0.35
+  barrier_norm_scale_dn_m: 0.10
+  los_clearance_threshold_m: 0.74         # c_{los}
+  far_proximity_center_m: 0.85            # c_{far}
+  far_proximity_tau_m: 0.25               # \tau_{far}
+  min_progress_floor_beta0: 0.25          # \beta_0
+  corridor_gate_bc_center_m: 1.20         # c_{bc}
+  corridor_gate_bc_tau_m: 0.18            # \tau_{bc}
+  corridor_gate_open_center_m: 0.70       # c_{open}
+  corridor_gate_open_tau_m: 0.12          # \tau_{open}
+  barrier_loss_weight: 14.0               # w_{CBF}
+  progress_loss_weight: 3.4               # w_{prog}
+  imitation_prior_weight_start: 0.70      # \lambda_0
+
+layer4_causal_proprioceptive_memory:
+  spatial_backbone_parameters: 1534485
+  memory_branch_parameters: 171807
+  memory_latent_dim_dz: 16
+  feedforward_head_dims: [25, 64, 15]     # 5-step x 3-D yaw-frame residual chunk
+  max_feedforward_accel_mps2: 1.2         # a_{max}^{ff}
+  max_outer_net_accel_mps2: 3.0           # a_{max}
+  specific_force_innovation_gain: 14.0
+  antisymmetric_silu_slope_alpha: 1.05
+  rotor_drag_dealiasing_tap_weight: 0.3844

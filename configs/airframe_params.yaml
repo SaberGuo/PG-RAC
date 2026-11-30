@@ -1,0 +1,77 @@
+# ==============================================================================
+# PG-RAC Real-World Quadrotor Deployment Configuration (PX4 + ROS2 + Livox Mid-360)
+# Paper: Physics-Guided Residual Adaptive Control (IEEE T-RO, Section VII-C)
+# ==============================================================================
+
+airframe:
+  name: "custom_mid360_quadrotor"
+  # Reference airframe parameters used during offline physics-guided training (PHYSICS_SPEC.json)
+  ref_mass_kg: 1.100
+  ref_motor_constant_N_per_radps2: 8.54858e-06
+  ref_max_force_per_rotor_N: 8.54858      # k_f * 1000^2
+  ref_max_rotor_speed_radps: 1000.0
+
+  # >>> EDIT THESE FOR YOUR REAL HARDWARE AIRFRAME BEFORE FLIGHT <<<
+  mass_kg: 1.450                          # Measured total takeoff mass including battery & Mid-360 [kg]
+  arm_length_m: 0.246                     # Center-to-motor distance (0.174 * sqrt(2) = 0.246 m for X-500 class)
+  motor_constant_N_per_radps2: 8.54858e-06 # Thrust coefficient k_f [N / (rad/s)^2] from thrust stand or hover RPM
+  hover_throttle_norm: 0.52               # Hover normalized command in PX4 (MPC_THR_HOVER) for fallback estimation
+  max_rotor_speed_radps: 1000.0           # Full-scale rotor speed corresponding to normalized command 1.0 [rad/s]
+
+  # Rigid offsets in FLU base_link frame (x: forward, y: left, z: up) [m]
+  com_offset_flu_m: [0.0137, 0.0000, 0.0267]
+  spin_center_offset_flu_m: [0.0324, -0.0050, 0.0371]
+
+lidar:
+  model: "Livox Mid-360"
+  # Sensor origin in FLU base_link frame [m] and pitch angle [deg] (+15 deg = tilted forward/downward)
+  extrinsic_t_body_sensor_flu_m: [0.12, 0.0, 0.26]
+  extrinsic_pitch_deg: 15.0
+  # Virtual beam-grid resampling contract (must remain 16x100, 40.0 m normalization to match checkpoint)
+  n_elevation: 16
+  n_azimuth: 100
+  min_range_m: 0.15                       # Reject self-airframe/propeller returns closer than 0.15 m
+  max_range_m: 40.0
+  update_rate_hz: 10.0
+
+control:
+  policy_rate_hz: 10.0                    # Outer-loop LiDAR + causal proprioceptive policy rate
+  inner_loop_rate_hz: 50.0                # 20 ms chunk step execution / offboard setpoint streaming
+  max_net_accel_mps2: 3.0                 # Outer-loop world-ENU net acceleration norm clip [m/s^2]
+  speed_healthy_mps: 1.0                  # Nominal target speed for Regimes N & W [m/s]
+  speed_fault_mps: 0.5                    # Conservative target speed for Regimes F & FW [m/s]
+  takeoff_height_m: 1.2                   # Indoor safe hover/flight altitude in ENU [m] (adjust to arena ceiling)
+
+  # Execution mode for healthy 4-rotor flights (Regimes N, W):
+  #   "px4_accel_setpoint" (Recommended first): sends net accel + yaw to /fmu/in/trajectory_setpoint
+  #   "direct_so3_motors": bypasses PX4 position/attitude loop via /fmu/in/actuator_motors
+  healthy_exec_mode: "px4_accel_setpoint"
+
+  # Single-rotor fault injection settings (Regimes F, FW - ONLY over safety net / foam!)
+  fault_motor_index: 0                    # Motor 0 (front-right CCW in PX4 Quadrotor-X)
+  fault_trigger_x_m: 1.5                  # Trigger motor cutoff automatically once x >= 1.5 m (or via ROS topic)
+
+safety:
+  # Indoor arena hard geofence in local ENU relative to takeoff origin [m]
+  geofence_x_min_m: -1.5
+  geofence_x_max_m: 10.5
+  geofence_y_min_m: -2.8
+  geofence_y_max_m: 2.8
+  geofence_z_min_m: 0.25
+  geofence_z_max_m: 2.40
+  max_tilt_deg_healthy: 38.0              # Auto-abort to PX4 Position/Land if exceeded in healthy mode
+  max_speed_mps: 2.5                      # Velocity sanity limit [m/s]
+  odom_timeout_s: 0.10                    # Watchdog timeout for VIO / MoCap / FAST-LIO2 odometry
+  lidar_timeout_s: 0.30                   # Watchdog timeout for Mid-360 point cloud
+
+ros2_topics:
+  px4_vehicle_odometry: "/fmu/out/vehicle_odometry"
+  px4_vehicle_status: "/fmu/out/vehicle_status"
+  px4_esc_status: "/fmu/out/esc_status"
+  px4_sensor_combined: "/fmu/out/sensor_combined"
+  px4_offboard_control_mode: "/fmu/in/offboard_control_mode"
+  px4_trajectory_setpoint: "/fmu/in/trajectory_setpoint"
+  px4_actuator_motors: "/fmu/in/actuator_motors"
+  px4_vehicle_command: "/fmu/in/vehicle_command"
+  lidar_pointcloud2: "/livox/lidar_pointcloud2"
+  external_odom_enu: "/Odometry"          # FAST-LIO2 / VINS / MoCap nav_msgs/Odometry (optional alternative)

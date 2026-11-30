@@ -1,0 +1,89 @@
+{
+  "mass_kg": 1.100000000000001,
+  "inertia_body_kgm2": [
+    0.0166201174875916,
+    8.673617379884035e-19,
+    -0.00290307090833716,
+    1.734723475976807e-18,
+    0.0182657849827963,
+    0,
+    -0.00290307090833716,
+    0,
+    0.02246547243303001
+  ],
+  "com_body_m": [
+    0.01365212509494402,
+    8.673617379884035e-19,
+    0.02668538027145739
+  ],
+  "torque_per_N": [
+    -0.174,
+    0.1739999999999999,
+    0.174,
+    -0.174,
+    -0.1603478749050559,
+    0.187652125094944,
+    -0.1603478749050559,
+    0.187652125094944,
+    -0.016,
+    -0.016,
+    0.016,
+    0.016
+  ],
+  "motor_constant": 8.54858e-06,
+  "motor_max_radps": 1000,
+  "motor_tau_up_s": 0.0125,
+  "motor_tau_down_s": 0.025,
+  "moment_constant": 0.016,
+  "rotor_drag": 8.06428e-05,
+  "rolling_moment": 1e-06,
+  "rotor_slowdown": 10,
+  "gravity_plant_mps2": 9.8,
+  "gravity_control_mps2": 9.81,
+  "physics_dt_s": 0.004,
+  "control_dt_s": 0.02,
+  "spin_center_body_m": [
+    0.03238337871836382,
+    -0.005001014289393241,
+    0.03706707930882235
+  ],
+  "state_definition": "COM p,v, body FLU quaternion wxyz, body angular velocity, rotor speed radps; truthbase converted through rigid offset",
+  "source_case": "/home/descfly/code/quadrotor_fault_ablation_v13_20261113/results/ab_hover_C0_s130101_world_v2",
+  "source_experiment_sha256": "be59adaf033494e081516887fa2bdd0883f6f8de31f791f14f001c16fb718fae",
+  "policy_frozen_source_sha256": "78213c340ff727602867160f1c9b6a31f197be03bb8db6fef573a1fa3fa7139f",
+  "rotor_inertia_zz_kgm2": [
+    1.251377852660423e-05,
+    1.251377852660423e-05,
+    1.251377852660423e-05,
+    1.251377852660423e-05
+  ],
+  "rotor_centers_body_m": [
+    [
+      0.174,
+      -0.174,
+      0.06
+    ],
+    [
+      -0.174,
+      0.174,
+      0.06
+    ],
+    [
+      0.174,
+      0.174,
+      0.06
+    ],
+    [
+      -0.174,
+      -0.174,
+      0.06
+    ]
+  ],
+  "spin_signs": [
+    1,
+    1,
+    -1,
+    -1
+  ],
+  "motor_decay_on_failure": "command0 with same25ms physical spin-down; residual speed still produces thrust, not instantaneous force masking"
+}

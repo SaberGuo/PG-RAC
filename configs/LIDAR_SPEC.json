@@ -1,0 +1,26 @@
+{
+  "sensor_origin_body_m": [
+    0.12,
+    0.0,
+    0.26
+  ],
+  "rotation_body_from_sensor": [
+    1,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    1
+  ],
+  "ray_topic": "/lidar/rays",
+  "hit_topic": "/lidar/cloud",
+  "rays_per_frame": 4000,
+  "max_range_m": 100.0,
+  "algorithm_range_m": 39.5,
+  "native_samples": 20000,
+  "native_downsample": 5,
+  "update_rate_hz": 10.0
+}
