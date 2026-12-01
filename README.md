@@ -15,12 +15,12 @@ Official open-source repository for our paper:
 
 **PG-RAC ($\mathcal{L}_4$)** studies *how much physical structure differentiable flight control actually requires* when an autonomous quadrotor must simultaneously traverse dense 3-D clutter, reject unmeasured wind, and survive abrupt complete single-rotor failure:
 
-- **Five-Level Physics–Neural Spectrum ($\mathcal{L}_0$–$\mathcal{L}_4$)**: Characterizes two-level closed-loop collinearity Jacobian shrinkage ($\mathcal{L}_0, \mathcal{L}_2$), projection-masked adjoint blowup versus $\mathrm{SO}(3)$ Lie-midpoint residual cosine preservation ($\mathcal{L}_0, \mathcal{L}_1, \mathcal{L}_4$), and quadratic wind-drift bias ($\mathcal{L}_3$).
+- **Five-Level Physics–Neural Predictor Spectrum ($\mathcal{L}_0$–$\mathcal{L}_4$)**: Characterizes closed-loop collinearity non-identifiability and minimum-norm Jacobian shrinkage ($\mathcal{L}_0, \mathcal{L}_2$), projection-masked adjoint blowup versus Lipschitz-conditioned $\mathrm{SO}(3)$ Lie-midpoint residual cosine preservation ($\mathcal{L}_0, \mathcal{L}_1, \mathcal{L}_4$), and drag-coupled wind-drift bias ($\mathcal{L}_3$).
 - **Four-Layer PG-RAC Architecture**:
-  1. **Layer 1 ($\mathcal{L}_3$ Skeleton)**: Exact $\mathrm{SO}(3)$ Lie-midpoint rigid-body kinematics, linear rotor drag, asymmetric motor lag, and nonlinear $\mathrm{C}_0$ SQP single-rotor-loss allocation.
-  2. **Layer 2 ($\mathcal{L}_4$ Hybrid Residual Dynamics)**: Offline history-conditioned aerodynamic residual Neural ODE $\Phi_\phi$ retaining unit 20 ms thrust-Jacobian cosine ($c_{v,20\mathrm{ms}} = 1.000$) while cutting held-out wind 3-D rollout RMSE by **72.4%**.
-  3. **Layer 3 (Conflict-Free Safety Amortization)**: Near-obstacle rollout curriculum, smooth swept discrete-time CBF (DT-CBF) safety loss, and corridor-gated imitation prior.
-  4. **Layer 4 (Drag-Consistent Causal Proprioceptive Memory)**: Zero-ODE 16-frame causal 1-D CNN with analytical rotor-drag de-aliasing and antisymmetric SiLU bilinear polarization—strictly neutral in calm maneuvers ($\|\Delta\tilde{\mathbf{a}}\|_2 \approx 0.003\,\mathrm{m/s^2}$) while providing immediate directional crosswind rejection in `< 0.5 ms`.
+  1. **Layer 1 ($\mathcal{L}_3$ Skeleton)**: Exact $\mathrm{SO}(3)$ Lie-midpoint rigid-body kinematics, linear rotor drag, asymmetric motor lag, and nonlinear $\mathrm{C}_0$ SQP single-rotor-loss allocation (`5` projected Gauss–Newton box-QP iterations).
+  2. **Layer 2 ($\mathcal{L}_4$ Hybrid Residual Dynamics)**: Offline history-conditioned aerodynamic residual Neural ODE $\Phi_\phi$ retaining unit multi-horizon thrust-Jacobian cosine ($c_{v,20\mathrm{ms}} = 1.000$; $400\,\mathrm{ms}$ FD cosines $0.998$–$1.000$) while cutting held-out wind 3-D rollout RMSE by **72.4%**.
+  3. **Layer 3 (Conflict-Mitigated Safety Amortization)**: Near-obstacle rollout curriculum, smooth swept discrete-time CBF (DT-CBF)-inspired safety loss, and corridor-gated imitation prior.
+  4. **Layer 4 (Drag-Consistent Causal Proprioceptive Memory)**: Zero-ODE 16-frame causal 1-D CNN with analytical rotor-drag de-aliasing, FiLM spatial modulation, and yaw-consistent antisymmetric SiLU bilinear polarization—exact zero-innovation neutrality ($\|\Delta\tilde{\mathbf{a}}\|_\infty < 10^{-7}\,\mathrm{m/s^2}$ at $\mathbf{z}_k=\mathbf{0}$) with `< 0.5 ms` overhead.
 
 ---
 
