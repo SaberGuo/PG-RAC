@@ -1,7 +1,7 @@
 """Layer-3 Conflict-Free Safety Amortization & Layer-4 Drag-Consistent Innovation Utilities.
 
 Implements Equations (22)-(30) of the IEEE T-RO paper:
-1. Smooth swept discrete-time control barrier function (DT-CBF) safety loss `J_safe`.
+1. Smooth barrier-inspired swept clearance loss `J_safe`.
 2. Corridor-gated goal-progress loss `J_prog` and adaptive imitation gate `g_corr`.
 3. Analytical linear rotor-drag de-aliasing tap and antisymmetric SiLU bilinear polarization
    for exact nominal neutrality (`Delta a_psi == 0` when `z_{k,0:2} == 0`).
@@ -30,7 +30,7 @@ def swept_dt_cbf_safety_loss(
     w_z: float = 4.0,
     w_clr: float = 8.0,
 ) -> torch.Tensor:
-    """Compute composite smooth swept DT-CBF safety loss `J_safe` over rollout positions `[B, K+1, 3]`."""
+    """Compute composite smooth barrier-inspired swept clearance loss `J_safe` over rollout positions `[B, K+1, 3]`."""
     d_all = obstacle_signed_dist_fn(positions)  # [B, K+1]
     d_k = d_all[:, :-1]
     d_next = d_all[:, 1:]

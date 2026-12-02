@@ -19,7 +19,7 @@ Official open-source repository for our paper:
 - **Four-Layer PG-RAC Architecture**:
   1. **Layer 1 ($\mathcal{L}_3$ Skeleton)**: Exact $\mathrm{SO}(3)$ Lie-midpoint rigid-body kinematics, linear rotor drag, asymmetric motor lag, and nonlinear $\mathrm{C}_0$ SQP single-rotor-loss allocation (`5` projected Gauss–Newton box-QP iterations).
   2. **Layer 2 ($\mathcal{L}_4$ Hybrid Residual Dynamics)**: Offline history-conditioned aerodynamic residual Neural ODE $\Phi_\phi$ retaining unit multi-horizon thrust-Jacobian cosine ($c_{v,20\mathrm{ms}} = 1.000$; $400\,\mathrm{ms}$ FD cosines $0.998$–$1.000$) while cutting held-out wind 3-D rollout RMSE by **72.4%**.
-  3. **Layer 3 (Conflict-Mitigated Safety Amortization)**: Near-obstacle rollout curriculum, smooth swept discrete-time CBF (DT-CBF)-inspired safety loss, and corridor-gated imitation prior.
+  3. **Layer 3 (Conflict-Mitigated Safety Amortization & Causal 3-D Overflight)**: Near-obstacle rollout curriculum, smooth barrier-inspired swept clearance loss, corridor-gated imitation prior, and a causal 0.22 m local elevation cache (`VoxelEgoCache`) feeding a structural-neutrality-gated 3-D overflight head (`overflight_head`, 709 parameters).
   4. **Layer 4 (Drag-Consistent Causal Proprioceptive Memory)**: Zero-ODE 16-frame causal 1-D CNN with analytical rotor-drag de-aliasing, FiLM spatial modulation, and yaw-consistent antisymmetric SiLU bilinear polarization—exact zero-innovation neutrality ($\|\Delta\tilde{\mathbf{a}}\|_\infty < 10^{-7}\,\mathrm{m/s^2}$ at $\mathbf{z}_k=\mathbf{0}$) with `< 0.5 ms` overhead.
 
 ---
@@ -35,19 +35,19 @@ PG-RAC/
 │   ├── CONTROL_SPEC.json              # Nonlinear C0 SQP spin-center control parameters
 │   └── PHYSICS_SPEC.json              # Reference plant constants & inertia/allocation matrices
 ├── checkpoints/
-│   └── pgrac_v32i_seed281801.pt       # Trained L4 (PG-RAC) policy checkpoint (supports exact L4 vs L4^{no-mem} toggle)
+│   └── pgrac_v33_seed281801.pt        # Trained L4 (PG-RAC) 3-D policy checkpoint (supports exact pgrac / nomem / dob modes)
 ├── training/
 │   ├── hybrid_node_l4.py              # Differentiable Lie-midpoint L3 skeleton & L4 residual Hybrid Neural ODE
-│   └── policy_losses.py               # Swept DT-CBF loss, corridor-gated progress/prior & drag-consistent tap
+│   └── policy_losses.py               # Barrier-inspired swept clearance loss, corridor-gated progress/prior & drag-consistent tap
 ├── pgrac_deploy/
-│   ├── model_loader.py                # Zero-dependency PyTorch policy & inference engine (no online ODE!)
-│   ├── lidar_organizer.py             # Livox Mid-360 PointCloud2 parser & 16x100 nearest-return projection
+│   ├── model_loader.py                # Zero-dependency PyTorch policy, 3-D overflight & inference engine (no online ODE!)
+│   ├── lidar_organizer.py             # Livox Mid-360 PointCloud2 parser, 16x100 projection & causal VoxelEgoCache
 │   ├── proprio_buffer.py              # Causal 16x25 proprioceptive buffer + NED/FRD <-> ENU/FLU + mass scaling
 │   ├── c0_allocator.py                # Healthy SO(3) mixer & C0 SQP single-rotor-loss allocator wrapper
 │   └── native_c0/                     # C++ nonlinear C0 SQP solver source & `build_native_c0.sh`
 ├── ros2_px4_node/
 │   ├── pgrac_px4_offboard_node.py     # Production ROS2 Humble/Foxy PX4 Offboard node & JSONL blackbox logger
-│   └── launch_real_flight.sh          # One-command launcher for Regimes {N, W, F, FW} and Modes {pgrac, nomem}
+│   └── launch_real_flight.sh          # One-command launcher for Regimes {N, W, F, FW} and Modes {pgrac, nomem, dob}
 ├── scripts/
 │   ├── verify_onboard_kit.py          # Standalone self-test & 100-iteration latency benchmark
 │   └── evaluate_and_plot_fig9.py      # Post-flight JSONL evaluator & publication vector figure generator
@@ -69,13 +69,13 @@ bash pgrac_deploy/native_c0/build_native_c0.sh
 ```
 
 ### 2. Run Standalone Verification & Latency Benchmark
-Verifies `strict=True` loading of `checkpoints/pgrac_v32i_seed281801.pt`, PX4 `NED/FRD <-> ENU/FLU` frame conversions, airframe dynamic-similarity scaling, calm-hover nominal neutrality ($\|\Delta\mathbf{a}\|_2 = 0.0000\,\mathrm{m/s^2}$), directional crosswind response, and 100-step inference latency (`~6.2 ms` on GPU):
+Verifies `strict=True` loading of `checkpoints/pgrac_v33_seed281801.pt`, PX4 `NED/FRD <-> ENU/FLU` frame conversions, airframe dynamic-similarity scaling, calm-hover nominal neutrality ($\|\Delta\mathbf{a}\|_2 < 0.02\,\mathrm{m/s^2}$), directional crosswind response (`pgrac` & `dob`), causal 3-D `VoxelEgoCache + sky_gate + overflight_head` low-roof vaulting vs. doorway-lintel suppression, and 100-step inference latency (`~2–6 ms` on GPU):
 ```bash
 python3 scripts/verify_onboard_kit.py
 ```
 
 ### 3. Real-World PX4 + ROS2 + Livox Mid-360 Deployment
-Because `PG-RAC` ($\mathcal{L}_4$) is trained with orthogonal spatial–proprioceptive decoupling, **the exact same checkpoint file** supports matched single-checkpoint A/B hardware comparison between $\mathcal{L}_4$ (`--mode pgrac`) and $\mathcal{L}_4^{\mathrm{no\text{-}mem}}$ (`--mode nomem`):
+Because `PG-RAC` ($\mathcal{L}_4$) is trained with orthogonal spatial–proprioceptive decoupling, **the exact same checkpoint file** supports matched single-checkpoint hardware comparison across $\mathcal{L}_4$ (`--mode pgrac`), $\mathcal{L}_4^{\mathrm{no\text{-}mem}}$ (`--mode nomem`), and `Analytical-DOB` (`--mode dob`):
 ```bash
 # Benchtop prop-off dry-run (verifies live ROS2 topics & latency with zero motor output)
 bash ros2_px4_node/launch_real_flight.sh --regime N --mode pgrac --dry-run
@@ -83,6 +83,7 @@ bash ros2_px4_node/launch_real_flight.sh --regime N --mode pgrac --dry-run
 # Matched closed-loop indoor flights across Regimes {N, W, F, FW}
 bash ros2_px4_node/launch_real_flight.sh --regime W --mode pgrac --goal-x 7.5
 bash ros2_px4_node/launch_real_flight.sh --regime W --mode nomem --goal-x 7.5
+bash ros2_px4_node/launch_real_flight.sh --regime W --mode dob --goal-x 7.5
 ```
 See [`docs/EXPERIMENT_GUIDE_CN.md`](docs/EXPERIMENT_GUIDE_CN.md) for complete airframe calibration, motor-index verification, and progressive indoor testbed procedures.
 
@@ -121,12 +122,12 @@ All experimental, dynamics-identification, policy-optimization, and network hype
 ### 3. Layer-3 Safety Amortization & Layer-4 Causal Memory
 | Parameter | Symbol | Value |
 | :--- | :---: | :--- |
-| Smooth swept DT-CBF decay rate / safety offset / influence | $\gamma$ / $d_{\mathrm{safe}}$ / $d_{\mathrm{infl}}$ | `0.88` / `0.42 m` / `2.15 m` |
-| Influence smoothing / barrier normalization / LOS threshold | $\tau_{\mathrm{infl}}$ / $d_n$ / $c_{\mathrm{los}}$ | `0.35 m` / `0.10 m` / `0.74 m` |
-| Progress proximity gate parameters | $c_{\mathrm{far}}$ / $\tau_{\mathrm{far}}$ / $\beta_0$ | `0.85 m` / `0.25 m` / `0.25` |
-| Corridor imitation gate parameters | $c_{\mathrm{bc}}$ / $\tau_{\mathrm{bc}}$ / $c_{\mathrm{open}}$ / $\tau_{\mathrm{open}}$ | `1.20 m` / `0.18 m` / `0.70 m` / `0.12 m` |
-| Barrier / progress loss weights | $w_{\mathrm{CBF}}$ / $w_{\mathrm{prog}}$ | `14.0` / `3.4` |
-| Spatial backbone / causal memory parameter counts | $|\theta|$ / $|\psi|$ | `1,534,485` / `171,807` (`d_z = 16`) |
+| Barrier-inspired decay rate / safety offset / influence | $\gamma$ / $d_{\mathrm{safe}}$ / $d_{\mathrm{infl}}$ | `0.88` / `0.42 m` / `2.15 m` |
+| Influence smoothing / barrier normalization / LOS threshold | $\varsigma_{\mathrm{infl}}$ / $d_n$ / $c_{\mathrm{los}}$ | `0.35 m` / `0.10 m` / `0.74 m` |
+| Progress proximity gate parameters | $c_{\mathrm{far}}$ / $\varsigma_{\mathrm{far}}$ / $\beta_0$ | `0.85 m` / `0.25 m` / `0.25` |
+| Corridor imitation gate parameters | $c_{\mathrm{bc}}$ / $\varsigma_{\mathrm{bc}}$ / $c_{\mathrm{open}}$ / $\varsigma_{\mathrm{open}}$ | `1.20 m` / `0.18 m` / `0.70 m` / `0.12 m` |
+| Barrier / progress loss weights | $w_{\mathrm{bar}}$ / $w_{\mathrm{prog}}$ | `14.0` / `3.4` |
+| Spatial / memory / 3-D overflight parameter counts | $|\theta|$ / $|\psi|$ / $|\theta_z|$ | `1,534,485` / `171,807` (`d_z = 16`) / `709` (`16 → 32 → 5`) |
 | Bilinear feedforward head / acceleration bounds | $a_{\max}^{\mathrm{ff}}$ / $a_{\max}$ | `25 → 64 → 15` / `1.2 m/s²` / `3.0 m/s²` |
 | Specific-force innovation gain / SiLU slope | — / $\alpha$ | `14.0` / `1.05` |
 

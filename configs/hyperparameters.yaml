@@ -60,26 +60,35 @@ policy_optimization:
   min_initial_clearance_m: 0.30
 
 layer3_safety_and_prior_amortization:
-  dt_cbf_decay_gamma: 0.88
+  swept_barrier_decay_gamma: 0.88
   d_safe_m: 0.42
   d_influence_m: 2.15
-  tau_influence_m: 0.35
+  varsigma_influence_m: 0.35
   barrier_norm_scale_dn_m: 0.10
   los_clearance_threshold_m: 0.74         # c_{los}
   far_proximity_center_m: 0.85            # c_{far}
-  far_proximity_tau_m: 0.25               # \tau_{far}
+  far_proximity_varsigma_m: 0.25          # \varsigma_{far}
   min_progress_floor_beta0: 0.25          # \beta_0
   corridor_gate_bc_center_m: 1.20         # c_{bc}
-  corridor_gate_bc_tau_m: 0.18            # \tau_{bc}
+  corridor_gate_bc_varsigma_m: 0.18       # \varsigma_{bc}
   corridor_gate_open_center_m: 0.70       # c_{open}
-  corridor_gate_open_tau_m: 0.12          # \tau_{open}
-  barrier_loss_weight: 14.0               # w_{CBF}
+  corridor_gate_open_varsigma_m: 0.12     # \varsigma_{open}
+  barrier_loss_weight: 14.0               # w_{bar}
   progress_loss_weight: 3.4               # w_{prog}
   imitation_prior_weight_start: 0.70      # \lambda_0
+  causal_3d_overflight:
+    voxel_cache_size_m: 0.22
+    voxel_keep_xy_radius_m: 9.5
+    max_cached_voxels: 2400
+    overflight_head_dims: [16, 32, 5]     # 709 parameters
+    max_overflight_offset_m: 1.65         # \Delta z_{max}
+    sgd_lr_start_end: [0.035, 0.006]
+    sgd_momentum: 0.80
 
 layer4_causal_proprioceptive_memory:
   spatial_backbone_parameters: 1534485
   memory_branch_parameters: 171807
+  overflight_head_parameters: 709
   memory_latent_dim_dz: 16
   feedforward_head_dims: [25, 64, 15]     # 5-step x 3-D yaw-frame residual chunk
   max_feedforward_accel_mps2: 1.2         # a_{max}^{ff}
@@ -87,3 +96,4 @@ layer4_causal_proprioceptive_memory:
   specific_force_innovation_gain: 14.0
   antisymmetric_silu_slope_alpha: 1.05
   rotor_drag_dealiasing_tap_weight: 0.3844
+  analytical_dob_time_constant_s: 0.25    # \tau_{dob}

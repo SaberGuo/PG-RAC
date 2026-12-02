@@ -174,8 +174,9 @@ def main():
     )
 
     fig, axes = plt.subplots(1, 3, figsize=(7.16, 2.35), constrained_layout=True)
-    c_pgrac = "#0072B2"
-    c_nomem = "#D55E00"
+    c_pgrac = "#0F766E"
+    c_dob = "#1D5FA8"
+    c_nomem = "#D96B43"
 
     # Panel (a): Top-down X-Y trajectories
     ax = axes[0]
@@ -183,10 +184,14 @@ def main():
         circ = plt.Circle((ob["x"], ob["y"]), ob["r"], color="#666666", alpha=0.35)
         ax.add_patch(circ)
     plotted_labels = set()
+    mode_meta = {
+        "pgrac": (r"$\mathcal{L}_4$ (PG-RAC)", c_pgrac),
+        "dob": ("Analytical-DOB", c_dob),
+        "nomem": (r"$\mathcal{L}_4^{\mathrm{no\text{-}mem}}$", c_nomem),
+    }
     for rec in logs:
-        col = c_pgrac if rec["mode"] == "pgrac" else c_nomem
+        lbl, col = mode_meta.get(rec["mode"], (rec["mode"], c_nomem))
         ls = "-" if rec["goal_reached"] else "--"
-        lbl = "PG-RAC" if rec["mode"] == "pgrac" else "PG-RAC-NoMem"
         ax.plot(
             rec["pos"][:, 0],
             rec["pos"][:, 1],
@@ -221,11 +226,11 @@ def main():
     ax = axes[2]
     regimes = ["N", "W", "F", "FW"]
     x_idx = np.arange(len(regimes))
-    width = 0.35
-    for offset, mode, label, col in [
-        (-0.5 * width, "nomem", "PG-RAC-NoMem", c_nomem),
-        (+0.5 * width, "pgrac", "PG-RAC", c_pgrac),
-    ]:
+    present_modes = [m for m in ("nomem", "dob", "pgrac") if any(r["mode"] == m for r in logs)] or ["nomem", "pgrac"]
+    width = 0.72 / len(present_modes)
+    for m_i, mode in enumerate(present_modes):
+        offset = (m_i - 0.5 * (len(present_modes) - 1)) * width
+        label, col = mode_meta[mode]
         rates = []
         for rg in regimes:
             sub = [r for r in logs if r["regime"] == rg and r["mode"] == mode]

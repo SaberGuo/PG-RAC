@@ -2,8 +2,8 @@
 
 本手册配套 `pgrac_realworld_deploy_kit_20261130` 部署包，用于完成 IEEE T-RO 论文 **Section VII-C (`Real-World Flight Experiments`)** 与 **Fig. 9 (`fig_real_flight.pdf`)** 所需的全部室内真机对比飞行与数据采集。
 
-> **核心设计优势（零混杂单权重 A/B 对比）**：
-> 部署包内嵌的 `checkpoints/pgrac_v32i_seed281801.pt` 为论文最新 `PG-RAC` 主力权重（可观测障碍物零接触通过率 `87.5%`，窄三维门框通过率 `91.7%`）。由于采用了正交解耦训练，**同一份权重文件**在 `--mode pgrac`（开启在线因果记忆）与 `--mode nomem`（关闭在线记忆，退化为 `PG-RAC-NoMem`）下共享**逐比特完全一致**的空间避障主干，彻底消除了真机 A/B 试验中不同训练随机种子带来的干扰！
+> **核心设计优势（零混杂单权重三模式对比）**：
+> 部署包内嵌的 `checkpoints/pgrac_v33_seed281801.pt` 为论文最新 `v33` 三维全谱系 `PG-RAC` 主力权重（含三维因果局部高程体素缓存 `VoxelEgoCache` 与垂向越障头 `overflight_head`）。由于采用了正交解耦训练，**同一份权重文件**在 `--mode pgrac`（开启在线因果记忆）、`--mode nomem`（关闭在线记忆，退化为 $\mathcal{L}_4^{\mathrm{no\text{-}mem}}$）与 `--mode dob`（解析扰动观测器 `Analytical-DOB`）下共享**逐比特完全一致**的空间避障与三维越障主干，彻底消除了真机对比试验中不同训练随机种子带来的干扰！
 
 ---
 

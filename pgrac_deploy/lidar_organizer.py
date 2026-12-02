@@ -9,6 +9,7 @@ Preserves exact numerical parity with `newton_accel/sensor.py`:
 """
 from __future__ import annotations
 
+import collections
 from dataclasses import dataclass
 import math
 from numbers import Real
@@ -205,3 +206,165 @@ def pointcloud2_to_xyz_array(msg, min_self_filter_m: float = 0.15) -> np.ndarray
         r2 = np.einsum("ij,ij->i", xyz, xyz)
         valid &= r2 >= float(min_self_filter_m) ** 2
     return xyz[valid]
+
+
+class CausalEgoPointBuffer:
+    """Strictly causal odometry-compensated near-field 3-D point ring buffer (zero global map).
+
+    Retains near-field obstacle returns within `max_keep_range_m` across the past `maxlen` scans
+    at 10 Hz, transforming them via causal local odometry `(position_enu, R_enu_flu)` into the
+    current body FLU frame so cruise-height flat-roofed blocks remain observable in near-field
+    and lateral azimuths.
+    """
+
+    def __init__(self, maxlen: int = 20, max_pts_per_frame: int = 256, max_keep_range_m: float = 8.0):
+        self.maxlen = int(maxlen)
+        self.max_pts = int(max_pts_per_frame)
+        self.max_keep_r = float(max_keep_range_m)
+        self.frames_world: collections.deque[np.ndarray] = collections.deque(maxlen=self.maxlen)
+
+    def reset(self) -> None:
+        self.frames_world.clear()
+
+    def update_and_fuse(
+        self,
+        points_body_flu: np.ndarray,
+        position_enu: np.ndarray,
+        R_enu_flu: np.ndarray,
+        min_ground_z_enu_m: float = 0.25,
+    ) -> np.ndarray:
+        pts = np.asarray(points_body_flu, dtype=np.float32).reshape(-1, 3)
+        p_w = np.asarray(position_enu, dtype=np.float32).reshape(1, 3)
+        R = np.asarray(R_enu_flu, dtype=np.float32).reshape(3, 3)
+
+        past_body_list = []
+        for pw_prev in self.frames_world:
+            pb = (pw_prev - p_w) @ R
+            r2 = np.einsum("ij,ij->i", pb, pb)
+            keep = (r2 >= 0.18 * 0.18) & (r2 <= 9.0 * 9.0) & (pb[:, 0] >= -1.2)
+            if np.any(keep):
+                past_body_list.append(pb[keep])
+
+        if len(pts) > 0:
+            r = np.linalg.norm(pts, axis=1)
+            near = (r >= 0.18) & (r <= self.max_keep_r)
+            if np.any(near):
+                pw_cur = pts[near] @ R.T + p_w
+                pw_cur = pw_cur[pw_cur[:, 2] >= float(min_ground_z_enu_m)]
+                if len(pw_cur) > self.max_pts:
+                    step = max(1, len(pw_cur) // self.max_pts)
+                    pw_cur = pw_cur[::step][: self.max_pts]
+                if len(pw_cur) > 0:
+                    self.frames_world.append(pw_cur)
+
+        if not past_body_list:
+            return pts
+        if len(pts) == 0:
+            return np.concatenate(past_body_list, axis=0)
+        return np.concatenate([pts] + past_body_list, axis=0)
+
+
+class VoxelEgoCache:
+    """Strictly causal 0.22 m world-ENU voxel cache of observed 3-D LiDAR obstacle returns.
+
+    Retains observed obstacle voxels within `keep_xy_radius_m` (9.5 m) of the quadrotor's causal
+    odometry position so low-roof blocks remain observable underneath the `-22 deg` LiDAR nadir cone
+    throughout approach, climb, roof traversal, and trailing-edge clearance.
+    """
+
+    def __init__(self, voxel_size_m: float = 0.22, keep_xy_radius_m: float = 9.5, max_voxels: int = 2400):
+        self.vox = float(voxel_size_m)
+        self.keep_r2 = float(keep_xy_radius_m) ** 2
+        self.max_voxels = int(max_voxels)
+        self.pts_world = np.zeros((0, 3), dtype=np.float32)
+
+    def reset(self) -> None:
+        self.pts_world = np.zeros((0, 3), dtype=np.float32)
+
+    def update(
+        self,
+        pts_body: np.ndarray,
+        p_world: np.ndarray,
+        R_bw: np.ndarray,
+        min_ground_z: float = 0.42,
+    ) -> np.ndarray:
+        pts_b = np.asarray(pts_body, dtype=np.float32).reshape(-1, 3)
+        p_w = np.asarray(p_world, dtype=np.float32).reshape(1, 3)
+        R = np.asarray(R_bw, dtype=np.float32).reshape(3, 3)
+
+        if len(self.pts_world) > 0:
+            dxy2 = np.sum((self.pts_world[:, :2] - p_w[:, :2]) ** 2, axis=1)
+            self.pts_world = self.pts_world[dxy2 <= self.keep_r2]
+
+        if len(pts_b) > 0:
+            r = np.linalg.norm(pts_b, axis=1)
+            valid = np.isfinite(pts_b).all(axis=1) & (r >= 0.25) & (r <= 8.5)
+            if np.any(valid):
+                pw_new = pts_b[valid] @ R.T + p_w
+                pw_new = pw_new[pw_new[:, 2] >= float(min_ground_z)]
+                if len(pw_new) > 0:
+                    merged = pw_new if len(self.pts_world) == 0 else np.concatenate((self.pts_world, pw_new), axis=0)
+                    q_idx = np.floor(merged / self.vox).astype(np.int32)
+                    keys = (
+                        (q_idx[:, 0].astype(np.int64) + 100000) * 40000000000
+                        + (q_idx[:, 1].astype(np.int64) + 100000) * 200000
+                        + (q_idx[:, 2].astype(np.int64) + 100000)
+                    )
+                    _, unique_idx = np.unique(keys, return_index=True)
+                    dedup = merged[unique_idx]
+                    if len(dedup) > self.max_voxels:
+                        d2 = np.sum((dedup[:, :2] - p_w[:, :2]) ** 2, axis=1)
+                        keep_i = np.argpartition(d2, self.max_voxels)[: self.max_voxels]
+                        dedup = dedup[keep_i]
+                    self.pts_world = dedup.astype(np.float32)
+
+        return self.pts_world
+
+
+def compute_elevation_12d_torch(
+    pts_world: torch.Tensor,
+    valid_mask: torch.Tensor,
+    p_world: torch.Tensor,
+    goal_world: torch.Tensor,
+) -> torch.Tensor:
+    """Compute 12-D causal corridor elevation summary `[B, 12]` across 4 longitudinal slabs."""
+    B = p_world.shape[0]
+    dev = p_world.device
+    dtp = p_world.dtype
+    if pts_world.shape[1] == 0:
+        out = torch.zeros((B, 12), device=dev, dtype=dtp)
+        out[:, 8:12] = -0.5
+        return out
+
+    dxy = goal_world[:, :2] - p_world[:, :2]
+    dn = dxy.norm(dim=-1, keepdim=True)
+    fallback = torch.zeros_like(dxy)
+    fallback[:, 0] = 1.0
+    gdir = torch.where(dn > 0.35, dxy / dn.clamp_min(1e-6), fallback)
+    perp = torch.stack((-gdir[:, 1], gdir[:, 0]), dim=-1)
+
+    rel_xy = pts_world[:, :, :2] - p_world[:, None, :2]
+    s_long = (rel_xy * gdir[:, None, :]).sum(dim=-1)
+    y_lat = (rel_xy * perp[:, None, :]).sum(dim=-1).abs()
+    zeta = pts_world[:, :, 2] - goal_world[:, 2:3]
+
+    in_corr = valid_mask.bool() & (y_lat <= 1.55) & (zeta >= -2.40)
+    is_low = in_corr & (zeta >= -1.25) & (zeta <= 0.62)
+    is_high = in_corr & (zeta >= 0.75) & (zeta <= 2.85)
+
+    slabs = [(-1.8, 0.2), (0.2, 2.0), (2.0, 4.0), (4.0, 6.5)]
+    f_lows, f_highs, f_tops = [], [], []
+    neg_inf = torch.full_like(zeta, -10.0)
+    for s0, s1 in slabs:
+        in_s = (s_long >= s0) & (s_long < s1)
+        m_low = is_low & in_s
+        m_high = is_high & in_s
+        cnt_low = m_low.to(dtp).sum(dim=-1)
+        cnt_high = m_high.to(dtp).sum(dim=-1)
+        f_lows.append(torch.tanh(cnt_low / 3.0))
+        f_highs.append(torch.tanh(cnt_high / 2.5))
+        max_z = torch.where(m_low, zeta, neg_inf).amax(dim=-1)
+        top_v = torch.where(cnt_low > 0.5, (max_z / 1.5).clamp(-0.5, 1.0), torch.full_like(cnt_low, -0.5))
+        f_tops.append(top_v)
+
+    return torch.stack(f_lows + f_highs + f_tops, dim=-1)

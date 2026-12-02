@@ -62,14 +62,14 @@ def parse_args():
     ap.add_argument(
         "--checkpoint",
         type=Path,
-        default=KIT_ROOT / "checkpoints" / "pgrac_v32i_seed281801.pt",
-        help="Path to trained V32I PG-RAC checkpoint",
+        default=KIT_ROOT / "checkpoints" / "pgrac_v33_seed281801.pt",
+        help="Path to trained v33 PG-RAC checkpoint",
     )
     ap.add_argument(
         "--mode",
-        choices=["pgrac", "nomem"],
+        choices=["pgrac", "nomem", "dob"],
         default="pgrac",
-        help="Controller mode on identical checkpoint: 'pgrac' (online memory ON) vs 'nomem' (OFF)",
+        help="Controller mode on identical checkpoint: 'pgrac' (online memory ON), 'nomem' (OFF), or 'dob' (Analytical-DOB)",
     )
     ap.add_argument(
         "--regime",
@@ -180,6 +180,7 @@ def main():
                 checkpoint_path=args.checkpoint,
                 device=args.device,
                 use_online_memory=(self.mode == "pgrac"),
+                mode=self.mode,
                 sensor_config=sensor_cfg,
             )
             warmup_ms = self.engine.warmup(rounds=3)

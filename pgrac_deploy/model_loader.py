@@ -4,11 +4,12 @@ Consolidates the complete spatial-reference BeamGrid backbone (`BasePolicy`) and
 orthogonal causal proprioceptive context branch (`ContextConditionedPolicy`) into one
 clean, self-contained file with ZERO external repository path dependencies.
 
-Key Hardware Advantage (Exact Single-Checkpoint A/B Ablation):
-- Loading `checkpoints/pgrac_v32i_seed281801.pt` with `strict=True` verifies every weight.
-- Setting `use_online_memory=True` executes full `PG-RAC` (FiLM + bounded yaw-frame Delta a_ff).
-- Setting `use_online_memory=False` on the *identical* checkpoint executes bit-exact `PG-RAC-NoMem`
-  (zeroing FiLM modulation and Delta a_ff), enabling confound-free indoor A/B flight comparisons.
+Key Hardware Advantage (Exact Single-Checkpoint A/B/DOB Ablation):
+- Loading `checkpoints/pgrac_v33_seed281801.pt` with `strict=True` verifies every weight.
+- Setting `mode="pgrac"` executes full `PG-RAC` (FiLM + bounded yaw-frame Delta a_ff + 3-D overflight).
+- Setting `mode="nomem"` on the *identical* checkpoint executes bit-exact `L4^{no-mem}`
+  (zeroing FiLM modulation and Delta a_ff while keeping identical spatial & overflight weights).
+- Setting `mode="dob"` pairs the identical spatial & overflight backbone with causal `Analytical-DOB`.
 """
 from __future__ import annotations
 
@@ -24,7 +25,13 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
-from .lidar_organizer import SensorConfig, points_body_to_grid
+from .lidar_organizer import (
+    CausalEgoPointBuffer,
+    SensorConfig,
+    VoxelEgoCache,
+    compute_elevation_12d_torch,
+    points_body_to_grid,
+)
 
 
 def yaw_rotation(y: torch.Tensor) -> torch.Tensor:
@@ -164,6 +171,7 @@ class BasePolicy(nn.Module):
         self.vertical_log_gains = nn.Parameter(torch.tensor([math.log(1.4), math.log(2.0)], dtype=torch.float32))
         self.xy_log_gains = nn.Parameter(torch.tensor([math.log(2.0), math.log(2.0)], dtype=torch.float32))
         self.steering_log_scale = nn.Parameter(torch.tensor([math.log(0.2), math.log(0.25)], dtype=torch.float32))
+        self.z_res_max: float = 0.2
 
     def _block_shape(self, batch_size: int):
         return (
@@ -244,6 +252,7 @@ class BasePolicy(nn.Module):
 
         learned = torch.cat((pooled_max, pooled_mean), dim=1).permute(0, 2, 3, 1)
         geometry = self.extract_block_geometry(pts, mask, state)
+        self._last_geom_flat = geometry.flatten(1)
         blocks = self.block_compress(torch.cat((learned, geometry), dim=-1)).permute(0, 3, 1, 2)
         mixed = self.context_fusion(
             torch.cat((blocks, self.local_context(blocks), self.dilated_context(blocks)), dim=1)
@@ -267,7 +276,27 @@ class BasePolicy(nn.Module):
         ref = ref * (target_speed[:, None, None] / ref.norm(dim=-1, keepdim=True).clamp_min(1.0e-8)).clamp(max=1.0)
         xy = k[:, None, None] * (ref - state[:, None, :2])
         g = self.vertical_log_gains.exp().clamp(0.5, 3.0)
-        z = (g[0] * state[:, 10] - g[1] * state[:, 2])[:, None] + 0.2 * torch.tanh(raw[:, :, 2] / 0.2)
+        z_cap = float(getattr(self, "z_res_max", 0.2))
+        z = (g[0] * state[:, 10] - g[1] * state[:, 2])[:, None] + z_cap * torch.tanh(raw[:, :, 2] / z_cap)
+        if getattr(self, "overflight_head", None) is not None:
+            elev12 = getattr(self, "_last_elev12", None)
+            if elev12 is None or len(elev12) != len(state):
+                elev12 = state.new_zeros((len(state), 12))
+                elev12[:, 8:12] = -0.5
+            fault_f = (state[:, 14:18] > 0.5).any(dim=-1, keepdim=True).to(state.dtype)
+            v_xy_n = state[:, :2].norm(dim=-1, keepdim=True) / 2.0
+            vert4 = torch.cat((state[:, 10:11] / 2.0, state[:, 2:3] / 2.0, v_xy_n, fault_f), dim=-1)
+            oh_in = torch.cat((elev12, vert4), dim=-1)
+            max_low = elev12[:, 0:4].amax(dim=-1, keepdim=True)
+            max_high = elev12[:, 4:8].amax(dim=-1, keepdim=True)
+            dist_goal_xy = state[:, 18:20].norm(dim=-1, keepdim=True)
+            gate = max_low * torch.sigmoid((0.35 - max_high) / 0.08) * torch.sigmoid((dist_goal_xy - 2.20) / 0.35)
+            dz_max = float(getattr(self, "dz_over_max", 1.65))
+            dz_over = gate * dz_max * torch.sigmoid(2.2 * self.overflight_head(oh_in) - 2.2)
+            self._last_dz_over_m = float(dz_over.detach().mean().item())
+            z = z + g[0] * dz_over
+        else:
+            self._last_dz_over_m = 0.0
         return torch.cat((xy, z[:, :, None]), dim=-1)
 
 
@@ -429,6 +458,9 @@ class PGRACInferenceEngine:
         checkpoint_path: str | Path,
         device: str = "auto",
         use_online_memory: bool = True,
+        mode: Optional[str] = None,
+        use_ego_point_buffer: bool = True,
+        tau_dob_s: float = 0.25,
         sensor_config: SensorConfig | None = None,
     ):
         self.checkpoint_path = Path(checkpoint_path)
@@ -447,19 +479,79 @@ class PGRACInferenceEngine:
         payload = torch.load(self.checkpoint_path, map_location="cpu", weights_only=False)
         state_dict = payload["model_state_dict"] if isinstance(payload, dict) and "model_state_dict" in payload else payload
 
+        self.mode = mode if mode is not None else ("pgrac" if use_online_memory else "nomem")
+        if self.mode not in ("pgrac", "nomem", "dob"):
+            raise ValueError(f"Unsupported mode={self.mode!r}; expected 'pgrac', 'nomem', or 'dob'")
+
         # Always load with strict=True so every weight (base + memory) is verified bit-for-bit,
-        # then set `self.model.use_online_memory` according to requested mode (`pgrac` vs `nomem`).
+        # then configure memory vs Analytical-DOB according to requested mode.
         self.model = ContextConditionedPolicy(use_online_memory=True).to(self.device)
         self.model.load_state_dict(state_dict, strict=True)
-        self.model.use_online_memory = bool(use_online_memory)
+        if isinstance(payload, dict) and "z_res_max" in payload:
+            self.model.z_res_max = float(payload["z_res_max"])
+        if isinstance(payload, dict) and "overflight_state_dict" in payload:
+            oh = nn.Sequential(nn.Linear(16, 32), nn.SiLU(), nn.Linear(32, 5)).to(self.device)
+            oh.load_state_dict(payload["overflight_state_dict"], strict=True)
+            oh.eval()
+            self.model.overflight_head = oh
+            self.model.dz_over_max = float(payload.get("dz_over_max", 1.65))
+        else:
+            self.model.overflight_head = None
+        self.model.use_online_memory = bool(self.mode == "pgrac")
         self.model.eval().requires_grad_(False)
 
         self.sensor_config = sensor_config or SensorConfig()
+        self.use_ego_point_buffer = bool(use_ego_point_buffer)
+        self.ego_point_buffer = CausalEgoPointBuffer(maxlen=20, max_pts_per_frame=256, max_keep_range_m=8.0)
+        self.ego_voxel_cache = VoxelEgoCache(voxel_size_m=0.22, keep_xy_radius_m=9.5, max_voxels=2400)
+        self.tau_dob_s = float(tau_dob_s)
+        self.d_hat_w = np.zeros(3, dtype=np.float64)
+        self.dob_initialized = False
         self.last_diagnostics = {}
+
+    def reset(self) -> None:
+        """Reset causal local point buffer and Analytical-DOB filter state between episodes."""
+        self.ego_point_buffer.reset()
+        self.ego_voxel_cache.reset()
+        self.d_hat_w = np.zeros(3, dtype=np.float64)
+        self.dob_initialized = False
 
     def set_memory_enabled(self, enabled: bool) -> None:
         """Toggle between `PG-RAC` (`True`) and `PG-RAC-NoMem` (`False`) on the exact same weights."""
+        self.mode = "pgrac" if enabled else "nomem"
         self.model.use_online_memory = bool(enabled)
+
+    def _update_analytical_dob(self, R_enu_flu: np.ndarray, proprio_history_16x25: np.ndarray) -> np.ndarray:
+        """Causal first-order low-pass Analytical-DOB on drag-consistent innovation Eq. (18)."""
+        frame = np.asarray(proprio_history_16x25[-1], dtype=np.float64)
+        a_spec_world = frame[0:3] * 10.0
+        w_body = frame[3:6] * 30.0
+        om = np.maximum(frame[10:14] * 1000.0, 0.0)
+        v_com_world = frame[18:21] * 5.0
+
+        vb = R_enu_flu.T @ v_com_world
+        arms = np.array(
+            [[0.174, -0.174, 0.06], [-0.174, 0.174, 0.06], [0.174, 0.174, 0.06], [-0.174, -0.174, 0.06]],
+            dtype=np.float64,
+        )
+        local = vb[None, :] + np.cross(np.broadcast_to(w_body, (4, 3)), arms)
+        perp = np.column_stack((local[:, 0], local[:, 1], np.zeros(4, dtype=np.float64)))
+        drag_body = (-8.06428e-05 * om[:, None] * perp).sum(axis=0)
+        thrust_z = float((8.54858e-06 * (om ** 2)).sum())
+        force_known_body = np.array([0.0, 0.0, thrust_z], dtype=np.float64) + drag_body
+        d_innov = a_spec_world - (R_enu_flu @ force_known_body) / 1.100
+
+        alpha = 0.10 / (self.tau_dob_s + 0.10)
+        if not self.dob_initialized:
+            self.d_hat_w = alpha * d_innov
+            self.dob_initialized = True
+        else:
+            self.d_hat_w = (1.0 - alpha) * self.d_hat_w + alpha * d_innov
+        comp = np.array([-self.d_hat_w[0], -self.d_hat_w[1], -0.5 * self.d_hat_w[2]], dtype=np.float64)
+        nrm = float(np.linalg.norm(comp))
+        if nrm > self.model.ff_max_accel:
+            comp = comp * (self.model.ff_max_accel / nrm)
+        return comp.astype(np.float32)
 
     def warmup(self, rounds: int = 3) -> float:
         """Run dummy passes to warm up CUDA/CPU kernels before arming."""
@@ -481,6 +573,7 @@ class PGRACInferenceEngine:
                 available_mask=np.ones(4, dtype=np.float32),
                 proprio_history_16x25=dummy_hist,
             )
+        self.reset()
         return (time.perf_counter() - t0) * 1000.0
 
     @torch.inference_mode()
@@ -508,14 +601,33 @@ class PGRACInferenceEngine:
             else np.asarray(reference_offset_body_m, dtype=np.float32)
         )
 
-        R = torch.as_tensor(rotation_body_to_world, dtype=torch.float32, device=dev)[None]
-        p = torch.as_tensor(position_enu, dtype=torch.float32, device=dev)[None]
+        R_np = np.asarray(rotation_body_to_world, dtype=np.float64)
+        p_np = np.asarray(position_enu, dtype=np.float64)
+        pts_raw = np.asarray(points_body_flu, dtype=np.float32).reshape(-1, 3)
+
+        R = torch.as_tensor(R_np, dtype=torch.float32, device=dev)[None]
+        p = torch.as_tensor(p_np, dtype=torch.float32, device=dev)[None]
         v = torch.as_tensor(velocity_enu, dtype=torch.float32, device=dev)[None]
         goal = torch.as_tensor(goal_enu, dtype=torch.float32, device=dev)[None]
-        pts = torch.as_tensor(np.asarray(points_body_flu, dtype=np.float32).reshape(-1, 3), dtype=torch.float32, device=dev)[None]
 
-        # Project body-centered points using virtual sensor mount [0, 0, 0.4] - ref_offset (exact training contract)
-        mount = pts.new_tensor([0.0, 0.0, 0.4]) - pts.new_tensor(ref_off)
+        if self.use_ego_point_buffer and getattr(self.model, "overflight_head", None) is not None:
+            min_gz = max(0.30, float(goal_enu[2]) - 2.55)
+            pts_vox_np = self.ego_voxel_cache.update(pts_raw, p_np, R_np, min_ground_z=min_gz)
+            if len(pts_vox_np) > 0:
+                pw_t = torch.as_tensor(pts_vox_np, dtype=torch.float32, device=dev)[None]
+                vm_t = torch.ones((1, pw_t.shape[1]), dtype=torch.bool, device=dev)
+                self.model._last_elev12 = compute_elevation_12d_torch(pw_t, vm_t, p, goal)
+            else:
+                e12 = torch.zeros((1, 12), dtype=torch.float32, device=dev)
+                e12[:, 8:12] = -0.5
+                self.model._last_elev12 = e12
+        else:
+            self.model._last_elev12 = None
+
+        pts = torch.as_tensor(pts_raw, dtype=torch.float32, device=dev)[None]
+
+        # Project body-centered points using virtual sensor mount [0.0, 0.0, 0.40] - ref_offset
+        mount = pts.new_tensor([0.0, 0.0, 0.40]) - pts.new_tensor(ref_off)
         grid = points_body_to_grid(pts, self.sensor_config, t_BL=mount)
         rays = (grid.points_body - mount).reshape(1, -1, 3).transpose(1, 2) / 40.0
         mask = grid.valid_mask.reshape(1, -1)
@@ -561,6 +673,11 @@ class PGRACInferenceEngine:
 
         world_total = world_chunk(total_chunk_yaw, yaw)[0]
         world_base = world_chunk(base_chunk_yaw, yaw)[0]
+        if self.mode == "dob":
+            if proprio_history_16x25 is None:
+                raise ValueError("proprio_history_16x25 [16, 25] is required when mode='dob'")
+            u_dob = self._update_analytical_dob(R_np, proprio_history_16x25)
+            world_total = world_total + torch.as_tensor(u_dob, dtype=torch.float32, device=dev)[None, :]
         delta_a_world = (world_total - world_base)[0].cpu().numpy()
 
         # Outer-loop 3.0 m/s^2 norm clip (exact match with Gazebo & training environment)
@@ -572,9 +689,12 @@ class PGRACInferenceEngine:
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         diag = dict(
             latency_ms=float(elapsed_ms),
+            mode=self.mode,
             use_online_memory=bool(self.model.use_online_memory),
             input_points=int(pts.shape[1]),
+            vox_points=int(len(self.ego_voxel_cache.pts_world)),
             observed_bins=int(mask.sum().item()),
+            dz_over_m=round(float(getattr(self.model, "_last_dz_over_m", 0.0)), 4),
             delta_a_world_step0=delta_a_world.tolist(),
             delta_a_norm_mps2=float(np.linalg.norm(delta_a_world)),
             ff_yaw_step0=ff_chunk_yaw[0, 0].cpu().numpy().tolist(),
