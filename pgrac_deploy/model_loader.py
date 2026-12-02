@@ -547,7 +547,7 @@ class PGRACInferenceEngine:
             self.dob_initialized = True
         else:
             self.d_hat_w = (1.0 - alpha) * self.d_hat_w + alpha * d_innov
-        comp = np.array([-self.d_hat_w[0], -self.d_hat_w[1], -0.5 * self.d_hat_w[2]], dtype=np.float64)
+        comp = -self.d_hat_w.copy()
         nrm = float(np.linalg.norm(comp))
         if nrm > self.model.ff_max_accel:
             comp = comp * (self.model.ff_max_accel / nrm)
